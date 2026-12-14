@@ -1,0 +1,99 @@
+DATALOGGER SESSION RESET PATCH
+Repository: saichowdary956-hash/Datalogger-gps
+File to edit: index.html
+
+GOAL
+Workflow:
+Record -> Stop All -> Export CSV -> Refresh -> clean new session.
+
+Unexported data must remain saved if the user refreshes before exporting.
+The current beforeunload auto-export must be removed because refresh should not
+trigger a second CSV download.
+
+1) REPLACE THE DOMContentLoaded INITIALIZATION BLOCK
+
+Find:
+
+document.addEventListener('DOMContentLoaded', () => {
+    initializeData();
+    renderConditions();
+    loadData();
+    updateLocationDisplay();
+    document.getElementById('date').valueAsDate = new Date();
+});
+
+Replace with:
+
+document.addEventListener('DOMContentLoaded', () => {
+    // Clear the previous session only after a completed session was exported.
+    if (localStorage.getItem('dataLoggerExportedForReset') === 'true') {
+        localStorage.removeItem('dataLoggerData');
+        localStorage.removeItem('dataLoggerExportedForReset');
+    }
+
+    initializeData();
+    renderConditions();
+    loadData();
+    updateLocationDisplay();
+
+    // Keep a restored date; otherwise initialize today's date.
+    if (!document.getElementById('date').value) {
+        document.getElementById('date').valueAsDate = new Date();
+    }
+});
+
+2) UPDATE THE END OF exportCSV()
+
+Find these lines at the end of exportCSV():
+
+const filename = `DataLogger_${date}_${Date.now()}.csv`;
+downloadCSV(csv, filename);
+showAlert('CSV exported successfully!', 'success');
+
+Replace them with:
+
+const filename = `DataLogger_${date}_${Date.now()}.csv`;
+downloadCSV(csv, filename);
+
+// Only a stopped session can be marked for clearing on the next refresh.
+if (!isSessionActive && Object.keys(activeConditions).length === 0) {
+    localStorage.setItem('dataLoggerExportedForReset', 'true');
+    showAlert('CSV export started. Refresh the app to begin a fresh session.', 'success');
+} else {
+    showAlert('CSV export started. Stop All before refreshing to reset the session.', 'warning');
+}
+
+3) REMOVE THE OLD beforeunload AUTO-EXPORT HANDLER
+
+At the bottom of the script, find and remove the entire block beginning with:
+
+// Auto-export CSV before page unload/refresh to prevent data loss
+window.addEventListener('beforeunload', function(e) {
+
+Remove through its matching closing:
+
+});
+
+Do not remove the closing </script> tag.
+
+WHY THIS WORKS
+- The app continues saving in-progress data to localStorage.
+- Refreshing before export restores that unfinished session.
+- After Stop All and Export CSV, a reset flag is saved.
+- On the next refresh, only that completed/exported session is cleared.
+- The app initializes with zero timers, empty GPS points and blank session fields.
+- No automatic CSV download or leave-page warning occurs during refresh.
+
+TEST PLAN
+A. Start a condition, record for a few seconds, then refresh WITHOUT exporting.
+   Expected: the prior data is restored.
+B. Stop All, export the CSV, then refresh.
+   Expected: all category times are 00:00:00, Start/End Point show
+   "Not captured yet", and session detail fields/comments are blank.
+C. Start a new recording.
+   Expected: a new Start Point is captured and new durations begin from zero.
+
+IMPORTANT
+The browser's download API only signals that the download was triggered; it
+cannot guarantee the user has opened or saved the file. This patch follows the
+requested workflow by treating the export button action as the export event.
